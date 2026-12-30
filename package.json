@@ -1,0 +1,14 @@
+{
+  "name": "moto-slop-studios",
+  "version": "1.0.0",
+  "description": "Moto — Zero-install 3D browser motorcycle racer (Sprint & Deadline modes) by Slop Studios",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/physics.test.js",
+    "build": "node scripts/build-pages.mjs"
+  },
+  "devDependencies": {
+    "three": "^0.172.0"
+  }
+}

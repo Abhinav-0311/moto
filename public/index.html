@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#111215" />
+  <title>Moto — Sprint &amp; Deadline | Slop Studios</title>
+  <meta name="description" content="Race across ten circuits or outlast rival riders in three Deadline arenas. Solo play against bots from Slop Studios." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Moto — Slop Studios" />
+  <meta property="og:description" content="Race across ten circuits or outlast rival riders in three Deadline arenas." />
+  <meta property="og:image" content="./assets/share.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Moto — Slop Studios" />
+  <meta name="twitter:description" content="Race across ten circuits or outlast rival riders in three Deadline arenas." />
+  <meta name="twitter:image" content="./assets/share.jpg" />
+  <link rel="icon" type="image/png" href="./assets/favicon.png" />
+  <link rel="apple-touch-icon" href="./assets/icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <canvas id="game-canvas" aria-label="Moto 3D Race Canvas"></canvas>
+
+  <!-- Boot Preload & Recovery Overlay -->
+  <div id="boot-loader" class="boot-loader" role="status" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-brand">
+        <img class="boot-mascot" src="./assets/slop-logo.webp" alt="Slop Studios" width="38" height="38" />
+        <div class="boot-wordmark">Moto<span class="wordmark-bar"></span></div>
+      </div>
+      <div id="boot-stage" class="boot-stage">Initializing engine...</div>
+      <div id="boot-progress-wrap">
+        <div class="boot-track"><div id="boot-fill" class="boot-fill"></div></div>
+        <div id="boot-pct" class="boot-pct">0%</div>
+      </div>
+      <div id="boot-error" class="boot-error hidden" role="alert">
+        <p id="boot-error-msg" class="boot-error-msg">Could not start the 3D renderer.</p>
+        <div class="boot-error-actions">
+          <button id="btn-boot-retry" class="btn-primary" type="button">RETRY</button>
+          <button id="btn-boot-reload" class="btn-secondary" type="button">RELOAD</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="speed-blur" class="speed-blur" aria-hidden="true"></div>
+  <div id="nitro-vignette" class="nitro-vignette" aria-hidden="true"></div>
+  <div id="impact-flash" class="impact-flash" aria-hidden="true"></div>
+
+  <!-- Compact Slop Studios Header -->
+  <header class="top-bar">
+    <div class="brand-group">
+      <button id="btn-brand-home" class="brand-btn" type="button" aria-label="Moto home">
+        <img class="slop-mascot" src="./assets/slop-logo.webp" alt="Slop Studios" width="30" height="30" />
+        <span class="wordmark">Moto</span>
+      </button>
+      <span class="divider" aria-hidden="true"></span>
+      <span id="top-mode-badge" class="mode-badge">SPRINT</span>
+      <span id="top-map-pill" class="track-pill">SUNSET GP</span>
+    </div>
+    <div class="status-group">
+      <span class="solo-pill">SOLO · VS BOTS</span>
+      <button id="btn-pause" class="hud-chip pause-chip hidden" type="button" title="Pause (P / Esc)" aria-label="Pause race">PAUSE</button>
+      <button id="btn-lobby" class="hud-chip maps-chip hidden" type="button">MAPS</button>
+      <button id="btn-cam" class="hud-chip cam-chip" type="button" title="Toggle Camera (C)">CAM: CHASE</button>
+      <button id="btn-audio" class="hud-chip audio-chip" type="button" title="Toggle Sound (M)" aria-label="Toggle sound">SFX: ON</button>
+    </div>
+  </header>
+
+  <!-- In-Game HUD Layer -->
+  <main id="hud-layer" class="hud-layer hidden" aria-live="polite">
+    <aside class="standings-card" aria-label="Race Standings">
+      <ul id="standings-list" class="standings-list"></ul>
+    </aside>
+
+    <div class="race-header" id="race-header">
+      <span id="hud-lap">LAP 1/2</span>
+      <span class="race-dot">·</span>
+      <span id="hud-time">0:00</span>
+    </div>
+
+    <!-- Sprint Speedometer / Drift Boost / Nitro -->
+    <section id="speedo-card" class="speedo-card" aria-label="Speed, Drift Boost and Nitro">
+      <div class="speed-row">
+        <span id="hud-speed" class="speed-value">0</span>
+        <span class="speed-unit">KM/H</span>
+      </div>
+      <div class="boost-row">
+        <span class="boost-label" title="Lean through corners to charge, then trigger on exit">DRIFT</span>
+        <div class="boost-segments" id="boost-segments">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <span class="key-badge" id="drift-key-badge">SPACE</span>
+      </div>
+      <div class="boost-row nitro-row">
+        <span class="boost-label nitro-label">NITRO</span>
+        <div class="boost-segments nitro-segments" id="nitro-segments">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <span class="key-badge nitro-key">SHIFT</span>
+      </div>
+    </section>
+
+    <!-- Deadline Ability Dock -->
+    <section id="deadline-dock" class="deadline-dock hidden" aria-label="Deadline Abilities">
+      <div class="pw-row" id="pw-hop"><span class="pw-key">Q</span><span class="pw-name">HOP</span><span class="pw-state">READY</span></div>
+      <div class="pw-row" id="pw-boost"><span class="pw-key">E</span><span class="pw-name">BOOST</span><span class="pw-state">READY</span></div>
+      <div class="pw-row" id="pw-zoned"><span class="pw-key">R</span><span class="pw-name">ZONED</span><span class="pw-state">READY</span></div>
+    </section>
+
+    <div class="minimap-wrap" aria-label="Track Minimap">
+      <canvas id="minimap" width="164" height="164"></canvas>
+    </div>
+
+    <div id="controls-hint" class="controls-hint">
+      A/D STEER · S BRAKE · SPACE DRIFT BOOST · SHIFT NITRO · P PAUSE
+    </div>
+
+    <div id="status-toast" class="status-toast hidden"></div>
+
+    <!-- 3-2-1 Race Start Lights -->
+    <div id="countdown-hud" class="countdown-hud hidden" aria-live="assertive">
+      <div class="start-lights" id="start-lights">
+        <span></span><span></span><span></span>
+      </div>
+      <div id="countdown-num" class="countdown-num">3</div>
+    </div>
+
+    <!-- Position Change Pop -->
+    <div id="pos-pop" class="pos-pop hidden"></div>
+  </main>
+
+  <!-- Touch Controls (Active Play on Touch Devices Only) -->
+  <div id="touch-controls" class="touch-controls hidden" aria-label="Touch controls">
+    <div class="touch-cluster touch-left">
+      <button class="touch-btn touch-steer" data-action="left" type="button" aria-label="Steer left">◀</button>
+      <button class="touch-btn touch-steer" data-action="right" type="button" aria-label="Steer right">▶</button>
+    </div>
+    <!-- Sprint action buttons -->
+    <div id="touch-sprint-actions" class="touch-cluster touch-right">
+      <button class="touch-btn touch-action touch-brake" data-action="brake" type="button">
+        <span class="tb-label">BRAKE</span>
+      </button>
+      <button class="touch-btn touch-action touch-drift" data-action="drift" type="button">
+        <span class="tb-label">DRIFT BOOST</span>
+        <span id="touch-drift-state" class="tb-sub">LEAN</span>
+      </button>
+      <button class="touch-btn touch-action touch-nitro" data-action="nitro" type="button">
+        <span class="tb-label">NITRO</span>
+        <span id="touch-nitro-state" class="tb-sub">FULL</span>
+      </button>
+    </div>
+    <!-- Deadline action buttons -->
+    <div id="touch-deadline-actions" class="touch-cluster touch-right hidden">
+      <button class="touch-btn touch-action touch-hop" data-action="hop" type="button">
+        <span class="tb-label">HOP</span>
+        <span id="touch-hop-state" class="tb-sub">READY</span>
+      </button>
+      <button class="touch-btn touch-action touch-dboost" data-action="dboost" type="button">
+        <span class="tb-label">BOOST</span>
+        <span id="touch-dboost-state" class="tb-sub">READY</span>
+      </button>
+      <button class="touch-btn touch-action touch-zoned" data-action="zoned" type="button">
+        <span class="tb-label">ZONED</span>
+        <span id="touch-zoned-state" class="tb-sub">READY</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Portrait Rotate-to-Play Gate (Mobile Play Only) -->
+  <section id="rotate-overlay" class="rotate-overlay hidden" role="dialog" aria-modal="true" aria-label="Rotate device to landscape">
+    <div class="rotate-card">
+      <div class="rotate-icon" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="54" height="54" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="10" width="24" height="44" rx="4" />
+          <line x1="30" y1="47" x2="34" y2="47" />
+          <path d="M50 22a18 18 0 0 1 2 18" stroke="#FF5722" />
+          <polyline points="55 34 52 40 46 37" stroke="#FF5722" />
+        </svg>
+      </div>
+      <div class="eyebrow">PAUSED · LANDSCAPE REQUIRED</div>
+      <h2 class="rotate-title">Rotate to Race</h2>
+      <p class="rotate-desc">Turn your phone sideways for full-width steering and controls. Your session is safely paused.</p>
+      <div class="rotate-actions">
+        <button id="btn-rotate-lobby" class="btn-secondary" type="button">MAPS</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Landing Page / Lobby Overlay -->
+  <section id="lobby-overlay" class="lobby-overlay" aria-label="Moto Menu">
+    <div class="lobby-inner">
+      <div class="lobby-shell">
+        <div class="hero-card">
+          <div class="mode-switcher" role="tablist" aria-label="Game Mode">
+            <button id="tab-sprint" class="mode-tab active" type="button" role="tab" aria-selected="true">SPRINT</button>
+            <button id="tab-deadline" class="mode-tab" type="button" role="tab" aria-selected="false">DEADLINE</button>
+          </div>
+
+          <p id="mode-rule" class="mode-rule">Lean through corners to charge Drift Boost, burn Nitro on straights, and dodge hazards.</p>
+
+          <div class="hero-preview">
+            <img id="hero-art" class="hero-art-img" src="./assets/hero.webp" alt="" width="880" height="495" />
+            <svg id="hero-svg" viewBox="0 0 260 150" aria-hidden="true"></svg>
+            <div id="hero-badge" class="hero-badge">01 · SPRINT</div>
+            <div class="hero-solo-badge">SOLO · VS BOTS</div>
+          </div>
+
+          <h1 id="hero-title" class="hero-title">Sunset GP</h1>
+          <p id="hero-vibe" class="hero-vibe">Mediterranean Coastal Circuit</p>
+          <p id="hero-sig" class="hero-sig">Long front straight &amp; sweeping final hairpin</p>
+
+          <div class="start-actions start-actions-top">
+            <button id="btn-play" class="btn-primary" type="button">RACE NOW →</button>
+            <button id="btn-demo" class="btn-secondary" type="button">WATCH AI</button>
+          </div>
+
+          <div class="config-grid">
+            <div class="diff-block">
+              <div class="diff-header">
+                <span>DIFFICULTY</span>
+                <strong id="diff-label">3 · Trooper</strong>
+              </div>
+              <div class="diff-pills" id="diff-pills" role="group" aria-label="Bot Difficulty 1 to 5">
+                <button type="button" data-diff="1">1</button>
+                <button type="button" data-diff="2">2</button>
+                <button type="button" data-diff="3" class="active">3</button>
+                <button type="button" data-diff="4">4</button>
+                <button type="button" data-diff="5">5</button>
+              </div>
+            </div>
+
+            <div class="diff-block rider-block">
+              <div class="diff-header">
+                <span>RIDER</span>
+                <strong id="rider-label">BEY_BOY</strong>
+              </div>
+              <div class="rider-pills" id="rider-pills" role="group" aria-label="Rider Livery"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="selector-panel">
+          <div class="selector-head">
+            <span id="selector-title">ALL 10 SPRINT CIRCUITS</span>
+            <span id="selector-meta" class="selector-meta">2 LAPS · SOLO VS BOTS</span>
+          </div>
+          <div id="map-grid" class="map-grid"></div>
+          <div id="session-record" class="session-record">
+            <span>YOUR RECORD</span>
+            <strong id="rec-stats">Matches: 0 · Wins: 0 · Kills: 0 · Streak: 0</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="more-games-row">
+        <a id="play-more-games" class="more-games-btn" href="https://slop-studios.vercel.app/#games" target="_blank" rel="noopener noreferrer">PLAY MORE GAMES →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Finish Overlay -->
+  <section id="finish-overlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-label="Results">
+    <div class="start-card">
+      <div id="finish-eyebrow" class="eyebrow">CHECKERED FLAG</div>
+      <h2 id="finish-title" class="start-title">P1 FINISH</h2>
+      <p id="finish-stats" class="start-sub">Race Time 0:00</p>
+      <div id="finish-table" class="finish-table"></div>
+      <div class="start-actions">
+        <button id="btn-restart" class="btn-primary" type="button">RACE AGAIN →</button>
+        <button id="btn-next-track" class="btn-secondary" type="button">NEXT TRACK</button>
+        <button id="btn-finish-lobby" class="btn-secondary" type="button">MAPS</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pause Overlay -->
+  <section id="pause-overlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-label="Game Paused">
+    <div class="start-card pause-card">
+      <div class="eyebrow">PAUSED</div>
+      <h2 class="start-title">RACE ON HOLD</h2>
+      <div class="pause-setting">
+        <div class="diff-header">
+          <span>MASTER VOLUME</span>
+          <strong id="vol-label">85%</strong>
+        </div>
+        <input id="vol-slider" class="vol-slider" type="range" min="0" max="100" value="85" />
+      </div>
+      <div class="pause-setting">
+        <div class="diff-header">
+          <span>CAMERA MOTION</span>
+          <strong id="wobble-label">OFF</strong>
+        </div>
+        <div class="diff-pills wobble-pills" id="wobble-pills" role="group" aria-label="Camera Motion">
+          <button type="button" data-wobble="off" class="active">OFF</button>
+          <button type="button" data-wobble="calm">LOW</button>
+          <button type="button" data-wobble="full">MED</button>
+        </div>
+      </div>
+      <div class="start-actions">
+        <button id="btn-resume" class="btn-primary" type="button">RESUME →</button>
+        <button id="btn-pause-restart" class="btn-secondary" type="button">RACE AGAIN</button>
+        <button id="btn-pause-lobby" class="btn-secondary" type="button">MAPS</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="js/client.js"></script>
+</body>
+</html>
