@@ -19,6 +19,7 @@
   <link rel="icon" type="image/png" href="./assets/favicon.png" />
   <link rel="apple-touch-icon" href="./assets/icon.png" />
   <link rel="stylesheet" href="styles.css" />
+  <script src="net-config.js"></script>
 </head>
 <body>
   <canvas id="game-canvas" aria-label="Moto 3D Race Canvas"></canvas>
@@ -61,7 +62,8 @@
       <span id="top-map-pill" class="track-pill">SUNSET GP</span>
     </div>
     <div class="status-group">
-      <span class="solo-pill">SOLO · VS BOTS</span>
+      <span id="top-scope-pill" class="solo-pill">SOLO · VS BOTS</span>
+      <span id="online-ping" class="online-ping hidden" aria-label="Ping">-- ms</span>
       <button id="btn-pause" class="hud-chip pause-chip hidden" type="button" title="Pause (P / Esc)" aria-label="Pause race">PAUSE</button>
       <button id="btn-lobby" class="hud-chip maps-chip hidden" type="button">MAPS</button>
       <button id="btn-cam" class="hud-chip cam-chip" type="button" title="Toggle Camera (C)">CAM: CHASE</button>
@@ -194,7 +196,12 @@
   <!-- Landing Page / Lobby Overlay -->
   <section id="lobby-overlay" class="lobby-overlay" aria-label="Moto Menu">
     <div class="lobby-inner">
-      <div class="lobby-shell">
+      <div class="scope-bar" role="tablist" aria-label="Play Mode">
+        <button id="scope-solo" class="scope-tab active" type="button" role="tab" aria-selected="true">SOLO · VS BOTS</button>
+        <button id="scope-online" class="scope-tab" type="button" role="tab" aria-selected="false">ONLINE · 2–4 PLAYERS</button>
+      </div>
+
+      <div id="solo-lobby-shell" class="lobby-shell">
         <div class="hero-card">
           <div class="mode-switcher" role="tablist" aria-label="Game Mode">
             <button id="tab-sprint" class="mode-tab active" type="button" role="tab" aria-selected="true">SPRINT</button>
@@ -257,6 +264,123 @@
         </div>
       </div>
 
+      <!-- ONLINE PRIVATE ROOMS SHELL -->
+      <div id="online-lobby-shell" class="online-shell hidden">
+        <div id="online-entry-card" class="online-card">
+          <div class="online-head">
+            <div>
+              <div class="eyebrow">PRIVATE ROOMS · 2–4 PLAYERS</div>
+              <h2 class="online-title">Race Friends Online</h2>
+            </div>
+            <span id="online-conn-pill" class="conn-pill idle"><span class="conn-dot"></span><span id="online-conn-text">IDLE</span></span>
+          </div>
+          <p class="mode-rule">Create a private room for 1v1 or up to 4 riders in Sprint or Deadline, or enter a friend's invite code.</p>
+
+          <div id="online-status-banner" class="online-banner hidden" role="status" aria-live="polite">
+            <span id="online-status-msg">Connecting to server...</span>
+            <div class="online-banner-actions">
+              <button id="btn-online-retry" class="hud-chip" type="button">RETRY</button>
+              <button id="btn-online-back-solo" class="hud-chip" type="button">BACK TO SOLO</button>
+            </div>
+          </div>
+
+          <div id="online-error-banner" class="online-error hidden" role="alert"></div>
+
+          <div class="online-form-grid">
+            <label class="online-field">
+              <span>DISPLAY NAME</span>
+              <input id="online-name-input" type="text" maxlength="16" placeholder="Rider" autocomplete="nickname" spellcheck="false" />
+            </label>
+            <div class="online-actions-row">
+              <button id="btn-create-room" class="btn-primary" type="button">CREATE ROOM →</button>
+            </div>
+          </div>
+
+          <div class="online-divider"><span>OR JOIN WITH CODE</span></div>
+
+          <div class="online-join-row">
+            <label class="online-field online-code-field">
+              <span>ROOM CODE</span>
+              <input id="online-code-input" type="text" maxlength="5" placeholder="ABCDE" autocapitalize="characters" autocomplete="off" spellcheck="false" />
+            </label>
+            <button id="btn-join-room" class="btn-secondary online-join-btn" type="button">JOIN ROOM →</button>
+          </div>
+
+          <div class="session-record online-record">
+            <span>ONLINE RECORD</span>
+            <strong id="online-rec-stats">Matches: 0 · Wins: 0 · Kills: 0</strong>
+          </div>
+        </div>
+
+        <div id="online-room-card" class="online-card hidden">
+          <div class="online-head">
+            <div>
+              <div class="eyebrow" id="room-status-eyebrow">ROOM LOBBY</div>
+              <div class="room-code-big-row">
+                <span class="room-code-big" id="room-code-display">-----</span>
+                <button id="btn-copy-code" class="hud-chip" type="button">COPY CODE</button>
+                <button id="btn-copy-link" class="hud-chip" type="button">COPY INVITE</button>
+              </div>
+            </div>
+            <span id="room-conn-pill" class="conn-pill online"><span class="conn-dot"></span><span id="room-conn-text">ONLINE</span></span>
+          </div>
+
+          <div id="copy-fallback-wrap" class="copy-fallback hidden">
+            <label class="online-field">
+              <span>COPY THIS LINK MANUALLY</span>
+              <input id="copy-fallback-input" type="text" readonly />
+            </label>
+          </div>
+
+          <div id="room-error-banner" class="online-error hidden" role="alert"></div>
+
+          <div class="room-columns">
+            <div class="room-col">
+              <div class="diff-header">
+                <span>RIDERS (<span id="room-player-count">1</span>/4)</span>
+                <strong id="room-ready-summary">0 READY</strong>
+              </div>
+              <ul id="room-roster" class="room-roster"></ul>
+
+              <div class="diff-block room-rider-picker">
+                <div class="diff-header">
+                  <span>YOUR BIKE</span>
+                  <strong id="room-rider-label">BEY_BOY</strong>
+                </div>
+                <div id="room-rider-pills" class="rider-pills"></div>
+              </div>
+              <p class="room-note">If the host leaves mid-race, remaining riders keep racing.</p>
+            </div>
+
+            <div class="room-col">
+              <div class="diff-block">
+                <div class="diff-header">
+                  <span>RACE SETTINGS</span>
+                  <strong id="room-settings-lock">HOST CONTROLS</strong>
+                </div>
+                <div class="mode-switcher room-mode-switcher">
+                  <button id="room-tab-sprint" class="mode-tab active" type="button">SPRINT</button>
+                  <button id="room-tab-deadline" class="mode-tab" type="button">DEADLINE</button>
+                </div>
+                <label class="online-field room-select-field">
+                  <span id="room-map-label">CIRCUIT</span>
+                  <select id="room-map-select"></select>
+                </label>
+                <p id="room-settings-hint" class="room-hint">Changing settings resets everyone's ready status.</p>
+              </div>
+
+              <div class="start-actions room-actions">
+                <button id="btn-room-ready" class="btn-secondary" type="button">READY UP</button>
+                <button id="btn-room-start" class="btn-primary" type="button" disabled>START RACE →</button>
+              </div>
+              <div class="room-leave-row">
+                <button id="btn-room-leave" class="hud-chip" type="button">LEAVE ROOM</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="more-games-row">
         <a id="play-more-games" class="more-games-btn" href="https://slop-studios.vercel.app/#games" target="_blank" rel="noopener noreferrer">PLAY MORE GAMES →</a>
       </div>
@@ -281,8 +405,9 @@
   <!-- Pause Overlay -->
   <section id="pause-overlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-label="Game Paused">
     <div class="start-card pause-card">
-      <div class="eyebrow">PAUSED</div>
-      <h2 class="start-title">RACE ON HOLD</h2>
+      <div id="pause-eyebrow" class="eyebrow">PAUSED</div>
+      <h2 id="pause-title" class="start-title">RACE ON HOLD</h2>
+      <p id="pause-online-note" class="room-hint hidden">Online races continue while this menu is open. Leaving forfeits the match.</p>
       <div class="pause-setting">
         <div class="diff-header">
           <span>MASTER VOLUME</span>
@@ -309,6 +434,7 @@
     </div>
   </section>
 
+  <script src="js/onlineClient.js" type="module"></script>
   <script type="module" src="js/client.js"></script>
 </body>
 </html>

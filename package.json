@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/physics.test.js",
+    "server": "node server.js",
+    "test": "node --test tests/physics.test.js tests/online.test.js",
     "build": "node scripts/build-pages.mjs"
   },
   "devDependencies": {

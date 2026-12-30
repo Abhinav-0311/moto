@@ -6,9 +6,11 @@ import { computeDeadlineBotInput, createDeadlineMatch, resetDeadlineRound, stepD
 import { MotoRenderer } from './renderer.js';
 import { MotoAudio } from './audio.js';
 import { preloadAllBikes } from './bikeBuilder.js';
+import { MotoOnlineClient, loadOnlineSession } from './onlineClient.js';
 
 const params = new URLSearchParams(window.location.search);
 const autoDemo = params.get('demo') === '1';
+const inviteRoomCode = (params.get('room') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 const initialMode = params.get('mode') === 'deadline' ? 'deadline' : 'sprint';
 const initialTrackId = params.get('track') || 'sunset_gp';
 const initialArenaId = params.get('arena') || 'iron_foundry';
@@ -20,6 +22,8 @@ const minimapCtx = minimapCanvas.getContext('2d');
 const btnBrandHome = document.getElementById('btn-brand-home');
 const topModeBadge = document.getElementById('top-mode-badge');
 const topMapPill = document.getElementById('top-map-pill');
+const topScopePill = document.getElementById('top-scope-pill');
+const onlinePingEl = document.getElementById('online-ping');
 const btnPause = document.getElementById('btn-pause');
 const btnLobby = document.getElementById('btn-lobby');
 const btnCam = document.getElementById('btn-cam');
@@ -83,6 +87,52 @@ const btnRestart = document.getElementById('btn-restart');
 const btnFinishLobby = document.getElementById('btn-finish-lobby');
 const recStatsEl = document.getElementById('rec-stats');
 
+// Online Room DOM
+const scopeSoloBtn = document.getElementById('scope-solo');
+const scopeOnlineBtn = document.getElementById('scope-online');
+const soloLobbyShell = document.getElementById('solo-lobby-shell');
+const onlineLobbyShell = document.getElementById('online-lobby-shell');
+const onlineEntryCard = document.getElementById('online-entry-card');
+const onlineRoomCard = document.getElementById('online-room-card');
+const onlineConnPill = document.getElementById('online-conn-pill');
+const onlineConnText = document.getElementById('online-conn-text');
+const roomConnPill = document.getElementById('room-conn-pill');
+const roomConnText = document.getElementById('room-conn-text');
+const onlineStatusBanner = document.getElementById('online-status-banner');
+const onlineStatusMsg = document.getElementById('online-status-msg');
+const btnOnlineRetry = document.getElementById('btn-online-retry');
+const btnOnlineBackSolo = document.getElementById('btn-online-back-solo');
+const onlineErrorBanner = document.getElementById('online-error-banner');
+const onlineNameInput = document.getElementById('online-name-input');
+const btnCreateRoom = document.getElementById('btn-create-room');
+const onlineCodeInput = document.getElementById('online-code-input');
+const btnJoinRoom = document.getElementById('btn-join-room');
+const onlineRecStatsEl = document.getElementById('online-rec-stats');
+const roomStatusEyebrow = document.getElementById('room-status-eyebrow');
+const roomCodeDisplay = document.getElementById('room-code-display');
+const btnCopyCode = document.getElementById('btn-copy-code');
+const btnCopyLink = document.getElementById('btn-copy-link');
+const copyFallbackWrap = document.getElementById('copy-fallback-wrap');
+const copyFallbackInput = document.getElementById('copy-fallback-input');
+const roomErrorBanner = document.getElementById('room-error-banner');
+const roomPlayerCount = document.getElementById('room-player-count');
+const roomReadySummary = document.getElementById('room-ready-summary');
+const roomRoster = document.getElementById('room-roster');
+const roomRiderLabel = document.getElementById('room-rider-label');
+const roomRiderPills = document.getElementById('room-rider-pills');
+const roomSettingsLock = document.getElementById('room-settings-lock');
+const roomTabSprint = document.getElementById('room-tab-sprint');
+const roomTabDeadline = document.getElementById('room-tab-deadline');
+const roomMapLabel = document.getElementById('room-map-label');
+const roomMapSelect = document.getElementById('room-map-select');
+const roomSettingsHint = document.getElementById('room-settings-hint');
+const btnRoomReady = document.getElementById('btn-room-ready');
+const btnRoomStart = document.getElementById('btn-room-start');
+const btnRoomLeave = document.getElementById('btn-room-leave');
+const pauseEyebrow = document.getElementById('pause-eyebrow');
+const pauseTitle = document.getElementById('pause-title');
+const pauseOnlineNote = document.getElementById('pause-online-note');
+
 // Touch Controls DOM
 const touchControlsEl = document.getElementById('touch-controls');
 const touchSprintActions = document.getElementById('touch-sprint-actions');
@@ -132,6 +182,34 @@ function saveStats() {
   }
 }
 saveStats();
+
+// Distinct Online Record & Display Name
+const ONLINE_STATS_KEY = 'moto_online_stats_v1';
+const DISPLAY_NAME_KEY = 'moto_display_name_v1';
+function loadOnlineStats() {
+  try { return JSON.parse(localStorage.getItem(ONLINE_STATS_KEY)) || { matches: 0, wins: 0, kills: 0 }; }
+  catch { return { matches: 0, wins: 0, kills: 0 }; }
+}
+let onlineStats = loadOnlineStats();
+function saveOnlineStats() {
+  try { localStorage.setItem(ONLINE_STATS_KEY, JSON.stringify(onlineStats)); } catch {}
+  if (onlineRecStatsEl) {
+    onlineRecStatsEl.textContent = `Matches: ${onlineStats.matches} · Wins: ${onlineStats.wins} · Kills: ${onlineStats.kills}`;
+  }
+}
+saveOnlineStats();
+if (onlineNameInput) {
+  try { onlineNameInput.value = localStorage.getItem(DISPLAY_NAME_KEY) || ''; } catch {}
+  onlineNameInput.addEventListener('change', () => {
+    try { localStorage.setItem(DISPLAY_NAME_KEY, onlineNameInput.value.trim().slice(0, 16)); } catch {}
+  });
+}
+
+let playScope = inviteRoomCode ? 'online' : 'solo'; // 'solo' | 'online'
+let isOnlineMatch = false;
+let onlineInputTimer = 0;
+let onlineCountdownShown = null;
+const online = new MotoOnlineClient();
 
 // Runtime state
 let lastLapSeen = 1;
@@ -231,11 +309,11 @@ function triggerCrashJuice(strength = 0.7) {
 }
 
 function setPaused(next) {
-  if (screenState !== 'playing') return;
+  if (screenState !== 'playing' && !(isOnlineMatch && screenState === 'countdown')) return;
   isPaused = Boolean(next);
   pauseOverlay.classList.toggle('hidden', !isPaused);
   if (isPaused) {
-    audio.silenceEngine();
+    if (!isOnlineMatch) audio.silenceEngine();
     clearHeldInputs();
     if (btnResume) btnResume.focus();
   } else {
@@ -933,6 +1011,11 @@ function frame(now) {
   const rawDt = Math.max(0, Math.min((now - lastFrameTime) * 0.001, 0.05));
   lastFrameTime = now;
 
+  // Save GPU/battery while sitting in the Online room lobby (static blurred backdrop)
+  if (screenState === 'lobby' && playScope === 'online') {
+    return;
+  }
+
   if (crashCooldown > 0) crashCooldown = Math.max(0, crashCooldown - rawDt);
   if (impactFlashAlpha > 0.01) {
     impactFlashAlpha = Math.max(0, impactFlashAlpha - rawDt * 2.8);
@@ -942,7 +1025,80 @@ function frame(now) {
   }
 
   if (isPaused || rotatePaused) {
-    if (renderer) renderer.presentFrame();
+    if (isOnlineMatch && !isPaused) {
+      // Keep rendering live authoritative world even behind rotate gate
+    } else if (isOnlineMatch) {
+      if (renderer) renderer.presentFrame();
+      // Keep sending neutral inputs while menu open so online race stays clean
+      if (online.isConnected()) {
+        onlineInputTimer += rawDt;
+        if (onlineInputTimer >= 0.08) {
+          onlineInputTimer = 0;
+          online.sendInput({ steer: 0, throttle: 0, brake: 0 });
+        }
+      }
+      return;
+    } else {
+      if (renderer) renderer.presentFrame();
+      return;
+    }
+  }
+
+  // Online authoritative race rendering + input sending!
+  if (isOnlineMatch && (screenState === 'playing' || screenState === 'countdown')) {
+    onlineInputTimer += rawDt;
+    if (onlineInputTimer >= TICK_DT) {
+      onlineInputTimer = 0;
+      const inp = selectedMode === 'deadline' ? getDeadlineInput() : getSprintInput();
+      online.sendInput(inp);
+    }
+    const snap = online.getInterpolatedState(90);
+    if (snap && renderer) {
+      if (snap.mode === 'deadline') {
+        const myRoomPlayer = online.room?.players?.find((p) => p.playerId === online.playerId);
+        const myRiderId = myRoomPlayer?.riderId || selectedRiderId;
+        deadlineMatch = {
+          arena: activeArena,
+          halfSize: snap.halfSize,
+          shrinkWarning: snap.shrinkWarning,
+          roundTime: snap.roundTime,
+          killsToWin: snap.killsToWin,
+          lastKillText: snap.lastKillText,
+          lastKillTimer: snap.lastKillTimer,
+          scores: snap.scores || {},
+          riders: snap.riders || [],
+          events: online.consumeEvents(),
+        };
+        playerRider = deadlineMatch.riders.find((r) => r.id === myRiderId) || deadlineMatch.riders[0];
+        for (const ev of deadlineMatch.events) {
+          if (ev.type === 'elim') audio.playCue('elimBurst');
+          if (ev.type === 'elim' && ev.killerId === myRiderId) audio.playCue('killCredit');
+          if (ev.type === 'hop' && ev.riderId === myRiderId) audio.playCue('hop');
+          if (ev.type === 'zoned' && ev.riderId === myRiderId) audio.playCue('zoned');
+          if (ev.type === 'boost' && ev.riderId === myRiderId) audio.playNitroPad();
+        }
+        renderer.renderDeadline(deadlineMatch, playerRider, rawDt);
+        if (playerRider?.alive) audio.updateEngine(playerRider.speed, 42, playerRider.isBoosting, false, false, Math.abs(playerRider.lean || 0), false);
+        else audio.silenceEngine();
+      } else {
+        const myRoomPlayer = online.room?.players?.find((p) => p.playerId === online.playerId);
+        const myRiderId = myRoomPlayer?.riderId || selectedRiderId;
+        sprintRiders = snap.riders || [];
+        elapsedMs = snap.elapsedMs || 0;
+        playerRider = sprintRiders.find((r) => r.id === myRiderId) || sprintRiders[0];
+        renderer.render(sprintRiders, playerRider, rawDt);
+        if (playerRider) {
+          audio.updateEngine(playerRider.speed || 0, PHYSICS.MAX_SPEED, playerRider.isBoosting, playerRider.isNitro, playerRider.onGravel, Math.abs(playerRider.lean || 0), Boolean(renderer.isWet));
+          if (playerRider.lap > lastLapSeen && !playerRider.finished) audio.playLap();
+          lastLapSeen = playerRider.lap;
+          if (playerRider.isNitro && !wasNitro) audio.playCue('nitroFire');
+          wasNitro = playerRider.isNitro;
+          if (playerRider.hitHazard && playerRider.crashed) { audio.playExplosion(); triggerCrashJuice(0.95); }
+          else if (playerRider.impactStrength > 0.16 && !playerRider.crashed) audio.playImpact(playerRider.impactStrength);
+        }
+      }
+      updateHUD();
+    }
     return;
   }
 
@@ -1001,11 +1157,22 @@ diffPills.forEach(btn => btn.addEventListener('click', () => {
   refreshLobbyUI();
 }));
 
-btnBrandHome.addEventListener('click', () => { if (screenState !== 'lobby') showLobby(); });
-btnPlay.addEventListener('click', () => { audio.unlock(); startSession('playing'); });
-btnDemo.addEventListener('click', () => { audio.unlock(); startSession('demo'); });
-btnRestart.addEventListener('click', () => { audio.unlock(); startSession('playing'); });
+btnBrandHome.addEventListener('click', () => {
+  if (isOnlineMatch || (playScope === 'online' && online.room)) return;
+  if (screenState !== 'lobby') showLobby();
+});
+btnPlay.addEventListener('click', () => { isOnlineMatch = false; audio.unlock(); startSession('playing'); });
+btnDemo.addEventListener('click', () => { isOnlineMatch = false; audio.unlock(); startSession('demo'); });
+btnRestart.addEventListener('click', () => {
+  audio.unlock();
+  if (isOnlineMatch && online.room) {
+    online.requestRematch();
+    return;
+  }
+  startSession('playing');
+});
 if (btnNextTrack) btnNextTrack.addEventListener('click', () => {
+  if (isOnlineMatch) return;
   audio.unlock();
   if (selectedMode === 'deadline') {
     const i = DEADLINE_ARENAS.findIndex(a => a.id === selectedArenaId);
@@ -1018,9 +1185,31 @@ if (btnNextTrack) btnNextTrack.addEventListener('click', () => {
 });
 if (btnPause) btnPause.addEventListener('click', () => setPaused(!isPaused));
 if (btnResume) btnResume.addEventListener('click', () => setPaused(false));
-if (btnPauseRestart) btnPauseRestart.addEventListener('click', () => { audio.unlock(); startSession('playing'); });
-if (btnPauseLobby) btnPauseLobby.addEventListener('click', showLobby);
-if (btnRotateLobby) btnRotateLobby.addEventListener('click', showLobby);
+if (btnPauseRestart) btnPauseRestart.addEventListener('click', () => {
+  audio.unlock();
+  if (isOnlineMatch) {
+    online.forfeitMatch();
+    returnToOnlineLobby();
+    return;
+  }
+  startSession('playing');
+});
+if (btnPauseLobby) btnPauseLobby.addEventListener('click', () => {
+  if (isOnlineMatch) {
+    online.forfeitMatch();
+    returnToOnlineLobby();
+    return;
+  }
+  showLobby();
+});
+if (btnRotateLobby) btnRotateLobby.addEventListener('click', () => {
+  if (isOnlineMatch) {
+    online.forfeitMatch();
+    returnToOnlineLobby();
+    return;
+  }
+  showLobby();
+});
 if (volSlider) volSlider.addEventListener('input', () => {
   const v = Number(volSlider.value);
   if (volLabel) volLabel.textContent = `${v}%`;
@@ -1032,8 +1221,21 @@ wobblePills.forEach(btn => btn.addEventListener('click', () => {
   if (wobbleLabel) wobbleLabel.textContent = wobbleMode === 'full' ? 'MED' : wobbleMode === 'calm' ? 'LOW' : 'OFF';
   if (renderer) renderer.setWobbleMode(wobbleMode);
 }));
-btnLobby.addEventListener('click', showLobby);
-btnFinishLobby.addEventListener('click', showLobby);
+btnLobby.addEventListener('click', () => {
+  if (isOnlineMatch) {
+    setPaused(true);
+    return;
+  }
+  showLobby();
+});
+btnFinishLobby.addEventListener('click', () => {
+  if (isOnlineMatch) {
+    online.leaveRoom();
+    returnToOnlineLobby();
+    return;
+  }
+  showLobby();
+});
 btnCam.addEventListener('click', () => {
   if (!renderer) return;
   btnCam.textContent = `CAM: ${renderer.toggleCameraMode().toUpperCase()}`;
@@ -1074,10 +1276,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (screenState === 'playing' && (e.code === 'KeyP' || e.code === 'Escape') && !rotatePaused) {
-    e.preventDefault();
-    setPaused(!isPaused);
-    return;
+  if (screenState === 'playing' || (isOnlineMatch && screenState === 'countdown')) {
+    if ((e.code === 'KeyP' || e.code === 'Escape') && !rotatePaused) {
+      e.preventDefault();
+      setPaused(!isPaused);
+      return;
+    }
   }
 
   if (screenState === 'demo' && e.code === 'Escape') {
@@ -1092,8 +1296,7 @@ window.addEventListener('keydown', (e) => {
 
   if (e.code === 'KeyC' && renderer) {
     btnCam.textContent = `CAM: ${renderer.toggleCameraMode().toUpperCase()}`;
-  } else if (e.code === 'KeyR' && selectedMode === 'sprint' && screenState === 'playing' && countdownTimer <= 0) {
-    // Allow quick restart on Sprint only when not using R for Deadline Zoned
+  } else if (e.code === 'KeyR' && !isOnlineMatch && selectedMode === 'sprint' && screenState === 'playing' && countdownTimer <= 0) {
     if (!e.repeat) startSession('playing');
   }
 });
@@ -1104,7 +1307,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearHeldInputs();
     audio.silenceEngine();
-    if (screenState === 'playing' && !isPaused) setPaused(true);
+    if (isOnlineMatch && online.isConnected()) {
+      online.sendInput({ steer: 0, throttle: 0, brake: 0 });
+    } else if (screenState === 'playing' && !isPaused) {
+      setPaused(true);
+    }
   }
 });
 window.addEventListener('resize', () => checkOrientationGate());
@@ -1167,8 +1374,13 @@ async function bootApp() {
 
     if (autoDemo) {
       startSession('demo');
+    } else if (inviteRoomCode) {
+      showLobby();
+      setPlayScope('online');
+      if (onlineCodeInput) onlineCodeInput.value = inviteRoomCode;
     } else {
       showLobby();
+      // If a recent online session token exists, keep solo default but allow instant online tab click
     }
 
     setBootProgress(96, 'Warming up frame...');
@@ -1187,5 +1399,424 @@ async function bootApp() {
     showBootError(err?.message || 'Failed to load game assets. Check your connection and retry.');
   }
 }
+
+// =========================================================
+// ONLINE PRIVATE ROOMS CONTROLLER
+// =========================================================
+function setConnUI(status, detail = '') {
+  const labels = {
+    idle: 'READY',
+    connecting: 'CONNECTING',
+    waking: 'WAKING SERVER',
+    online: 'ONLINE',
+    reconnecting: 'RECONNECTING',
+    offline: 'OFFLINE',
+    unavailable: 'UNAVAILABLE',
+  };
+  const text = labels[status] || status.toUpperCase();
+  [onlineConnPill, roomConnPill].forEach((pill) => {
+    if (!pill) return;
+    pill.className = `conn-pill ${status}`;
+  });
+  if (onlineConnText) onlineConnText.textContent = text;
+  if (roomConnText) roomConnText.textContent = text;
+
+  const showBanner = status === 'waking' || status === 'connecting' || status === 'offline' || status === 'unavailable';
+  if (onlineStatusBanner) {
+    onlineStatusBanner.classList.toggle('hidden', !showBanner);
+    if (onlineStatusMsg) onlineStatusMsg.textContent = detail || text;
+  }
+  if (btnOnlineRetry) btnOnlineRetry.classList.toggle('hidden', status === 'connecting' || status === 'waking');
+  if (status === 'online' && onlineErrorBanner) onlineErrorBanner.classList.add('hidden');
+}
+
+function showOnlineError(msg, inRoom = false) {
+  const el = inRoom ? roomErrorBanner : onlineErrorBanner;
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function clearOnlineErrors() {
+  if (onlineErrorBanner) onlineErrorBanner.classList.add('hidden');
+  if (roomErrorBanner) roomErrorBanner.classList.add('hidden');
+}
+
+function setPlayScope(scope) {
+  playScope = scope === 'online' ? 'online' : 'solo';
+  const isOnline = playScope === 'online';
+  scopeSoloBtn?.classList.toggle('active', !isOnline);
+  scopeSoloBtn?.setAttribute('aria-selected', String(!isOnline));
+  scopeOnlineBtn?.classList.toggle('active', isOnline);
+  scopeOnlineBtn?.setAttribute('aria-selected', String(isOnline));
+  soloLobbyShell?.classList.toggle('hidden', isOnline);
+  onlineLobbyShell?.classList.toggle('hidden', !isOnline);
+  if (topScopePill) topScopePill.textContent = isOnline ? (online.room ? `ROOM #${online.room.code}` : 'ONLINE · 2–4P') : 'SOLO · VS BOTS';
+  if (onlinePingEl) onlinePingEl.classList.toggle('hidden', !isOnline || !online.isConnected());
+  if (isOnline) {
+    renderOnlineLobby();
+    if (!online.isConnected() && online.status !== 'waking' && online.status !== 'connecting') {
+      online.wakeAndConnect();
+    }
+  }
+}
+
+function returnToOnlineLobby() {
+  isOnlineMatch = false;
+  isPaused = false;
+  rotatePaused = false;
+  screenState = 'lobby';
+  clearHeldInputs();
+  audio.silenceEngine();
+  lobbyOverlay.classList.remove('hidden');
+  hudLayer.classList.add('hidden');
+  finishOverlay.classList.add('hidden');
+  pauseOverlay.classList.add('hidden');
+  rotateOverlay.classList.add('hidden');
+  countdownHud?.classList.add('hidden');
+  btnLobby.classList.add('hidden');
+  btnPause.classList.add('hidden');
+  syncTouchClasses();
+  setPlayScope('online');
+  renderOnlineLobby();
+}
+
+function populateRoomMapSelect(room) {
+  if (!roomMapSelect) return;
+  const isDeadline = room.mode === 'deadline';
+  if (roomMapLabel) roomMapLabel.textContent = isDeadline ? 'ARENA' : 'CIRCUIT';
+  const items = isDeadline ? DEADLINE_ARENAS : TRACK_LIST;
+  const activeId = isDeadline ? room.arenaId : room.trackId;
+  roomMapSelect.innerHTML = items.map((x) => `<option value="${x.id}" ${x.id === activeId ? 'selected' : ''}>${x.num} · ${x.name}</option>`).join('');
+}
+
+function renderOnlineLobby() {
+  const room = online.room;
+  onlineEntryCard?.classList.toggle('hidden', Boolean(room));
+  onlineRoomCard?.classList.toggle('hidden', !room);
+  if (!room) {
+    if (topScopePill) topScopePill.textContent = 'ONLINE · 2–4P';
+    return;
+  }
+
+  const isHost = room.hostId === online.playerId;
+  const locked = room.status !== 'lobby';
+  const me = room.players.find((p) => p.playerId === online.playerId);
+  if (topScopePill) topScopePill.textContent = `ROOM #${room.code}`;
+  if (roomCodeDisplay) roomCodeDisplay.textContent = room.code;
+  if (roomStatusEyebrow) roomStatusEyebrow.textContent = locked ? 'SETTINGS LOCKED' : 'ROOM LOBBY';
+  if (roomPlayerCount) roomPlayerCount.textContent = String(room.players.length);
+  const readyCount = room.players.filter((p) => p.ready).length;
+  if (roomReadySummary) roomReadySummary.textContent = `${readyCount}/${room.players.length} READY`;
+
+  if (roomRoster) {
+    roomRoster.innerHTML = room.players.map((p) => {
+      const preset = RIDER_PRESETS.find((x) => x.id === p.riderId) || RIDER_PRESETS[0];
+      const readyLabel = !p.connected ? 'DROPPED' : p.ready ? 'READY' : 'WAITING';
+      const readyCls = !p.connected ? 'off' : p.ready ? 'ok' : '';
+      return `<li>
+        <span class="st-dot" style="background:${preset.color}; box-shadow:0 0 7px ${preset.color}"></span>
+        <span class="rr-name">${p.name}${p.playerId === online.playerId ? ' (You)' : ''}</span>
+        ${p.isHost ? '<span class="rr-tag">HOST</span>' : ''}
+        <span class="rr-ready ${readyCls}">${readyLabel}</span>
+      </li>`;
+    }).join('');
+  }
+
+  const takenByOthers = new Set(room.players.filter((p) => p.playerId !== online.playerId).map((p) => p.riderId));
+  const myPreset = RIDER_PRESETS.find((x) => x.id === me?.riderId) || RIDER_PRESETS[0];
+  if (roomRiderLabel) roomRiderLabel.textContent = myPreset.name;
+  if (roomRiderPills) {
+    roomRiderPills.innerHTML = RIDER_PRESETS.map((p) => `
+      <button type="button" class="rider-pill ${p.id === me?.riderId ? 'active' : ''}" data-online-rider="${p.id}" style="--rcol:${p.color}" ${takenByOthers.has(p.id) || locked ? 'disabled' : ''}>
+        <span class="rider-swatch" style="background:${p.color}"></span>
+        <span>${p.name.split('_')[0]}</span>
+      </button>
+    `).join('');
+    roomRiderPills.querySelectorAll('[data-online-rider]').forEach((b) => {
+      b.addEventListener('click', () => {
+        audio.unlock();
+        audio.playCue('uiTick');
+        online.setRider(b.dataset.onlineRider);
+      });
+    });
+  }
+
+  roomTabSprint?.classList.toggle('active', room.mode === 'sprint');
+  roomTabDeadline?.classList.toggle('active', room.mode === 'deadline');
+  roomTabDeadline?.classList.toggle('deadline-tab', room.mode === 'deadline');
+  if (roomTabSprint) roomTabSprint.disabled = !isHost || locked;
+  if (roomTabDeadline) roomTabDeadline.disabled = !isHost || locked;
+  if (roomMapSelect) roomMapSelect.disabled = !isHost || locked;
+  populateRoomMapSelect(room);
+  if (roomSettingsLock) roomSettingsLock.textContent = locked ? 'LOCKED' : isHost ? 'HOST CONTROLS' : 'HOST ONLY';
+  if (roomSettingsHint) roomSettingsHint.textContent = locked
+    ? 'Race has started — settings are locked.'
+    : 'Changing settings resets everyone\'s ready status.';
+
+  if (btnRoomReady) {
+    btnRoomReady.textContent = me?.ready ? 'UNREADY' : 'READY UP';
+    btnRoomReady.disabled = locked;
+  }
+  if (btnRoomStart) {
+    btnRoomStart.classList.toggle('hidden', !isHost);
+    btnRoomStart.disabled = !room.canStart;
+  }
+}
+
+function enterOnlineMatch(room) {
+  isOnlineMatch = true;
+  selectedMode = room.mode;
+  selectedTrackId = room.trackId;
+  selectedArenaId = room.arenaId;
+  activeTrack = getTrack(selectedTrackId);
+  activeArena = getDeadlineArena(selectedArenaId);
+  screenState = room.status === 'countdown' ? 'countdown' : 'playing';
+  isPaused = false;
+  rotatePaused = false;
+  clearHeldInputs();
+  lastLapSeen = 1;
+  wasNitro = false;
+  onlineCountdownShown = null;
+
+  lobbyOverlay.classList.add('hidden');
+  finishOverlay.classList.add('hidden');
+  pauseOverlay.classList.add('hidden');
+  rotateOverlay.classList.add('hidden');
+  hudLayer.classList.remove('hidden');
+  btnLobby.classList.remove('hidden');
+  btnPause.classList.remove('hidden');
+
+  const isDeadline = selectedMode === 'deadline';
+  speedoCard.classList.toggle('hidden', isDeadline);
+  deadlineDock.classList.toggle('hidden', !isDeadline);
+  topModeBadge.textContent = isDeadline ? 'DEADLINE' : 'SPRINT';
+  topModeBadge.classList.toggle('deadline', isDeadline);
+  topMapPill.textContent = (isDeadline ? activeArena.name : activeTrack.name).toUpperCase();
+  if (topScopePill) topScopePill.textContent = `ROOM #${room.code}`;
+  controlsHint.textContent = isDeadline
+    ? 'A/D STEER · Q HOP · E BOOST · R ZONED · ESC MENU'
+    : 'A/D STEER · S BRAKE · SPACE DRIFT BOOST · SHIFT NITRO · ESC MENU';
+
+  if (pauseEyebrow) pauseEyebrow.textContent = 'ONLINE MATCH';
+  if (pauseTitle) pauseTitle.textContent = 'MENU';
+  if (pauseOnlineNote) pauseOnlineNote.classList.remove('hidden');
+  if (btnPauseRestart) btnPauseRestart.textContent = 'FORFEIT';
+  if (btnPauseLobby) btnPauseLobby.textContent = 'LEAVE & FORFEIT';
+
+  if (isDeadline) {
+    renderer.loadDeadlineArena(activeArena);
+  } else {
+    renderer.loadTrack(activeTrack);
+  }
+  renderer.camInitialized = false;
+  checkOrientationGate();
+  syncTouchClasses();
+}
+
+function showOnlineFinish(results) {
+  screenState = 'finished';
+  isPaused = false;
+  clearHeldInputs();
+  btnPause.classList.add('hidden');
+  syncTouchClasses();
+  audio.silenceEngine();
+  audio.playFinish();
+
+  const me = online.room?.players?.find((p) => p.playerId === online.playerId);
+  const myRow = results.standings.find((s) => s.riderId === me?.riderId);
+  const won = Boolean(results.winnerRiderId && me && results.winnerRiderId === me.riderId);
+  onlineStats.matches += 1;
+  if (won) onlineStats.wins += 1;
+  if (results.mode === 'deadline' && myRow) onlineStats.kills += myRow.kills || 0;
+  saveOnlineStats();
+
+  const mapName = results.mode === 'deadline' ? getDeadlineArena(results.arenaId).name : getTrack(results.trackId).name;
+  finishEyebrow.textContent = `ONLINE ${results.mode.toUpperCase()} · ${mapName.toUpperCase()}`;
+  finishTitle.textContent = won ? 'VICTORY!' : myRow ? `P${myRow.place} FINISH` : 'MATCH COMPLETE';
+  finishStats.textContent = results.reason === 'forfeit'
+    ? 'Won by opponent forfeit'
+    : results.mode === 'deadline'
+      ? `First to ${results.killsToWin} Kills · Room #${online.room?.code || ''}`
+      : `Authoritative Finish · Room #${online.room?.code || ''}`;
+  finishTable.innerHTML = results.standings.map((s) => {
+    const right = results.mode === 'deadline'
+      ? `${s.kills}K · ${s.deaths}D${s.forfeited ? ' · OUT' : ''}`
+      : s.forfeited ? 'FORFEIT' : s.finished ? formatTime(s.finishTimeMs) : 'DNF';
+    return `<div class="finish-row"><span><strong style="color:${s.color}">#${s.place} ${s.name}</strong></span><span>${right}</span></div>`;
+  }).join('');
+  if (btnRestart) btnRestart.textContent = 'REMATCH →';
+  if (btnNextTrack) btnNextTrack.classList.add('hidden');
+  if (btnFinishLobby) btnFinishLobby.textContent = 'LEAVE ROOM';
+  finishOverlay.classList.remove('hidden');
+  btnRestart?.focus();
+}
+
+function resetPauseCopyForSolo() {
+  if (pauseEyebrow) pauseEyebrow.textContent = 'PAUSED';
+  if (pauseTitle) pauseTitle.textContent = 'RACE ON HOLD';
+  if (pauseOnlineNote) pauseOnlineNote.classList.add('hidden');
+  if (btnPauseRestart) btnPauseRestart.textContent = 'RACE AGAIN';
+  if (btnPauseLobby) btnPauseLobby.textContent = 'MAPS';
+  if (btnRestart) btnRestart.textContent = 'RACE AGAIN →';
+  if (btnNextTrack) btnNextTrack.classList.remove('hidden');
+  if (btnFinishLobby) btnFinishLobby.textContent = 'MAPS';
+}
+
+// Wire Online Client Events
+online.on('status', ({ status, detail }) => {
+  setConnUI(status, detail);
+  if (onlinePingEl) onlinePingEl.classList.toggle('hidden', playScope !== 'online' || status !== 'online');
+});
+online.on('ping', (ms) => {
+  if (onlinePingEl) onlinePingEl.textContent = `${ms} ms`;
+});
+online.on('error', ({ error }) => {
+  showOnlineError(error, Boolean(online.room));
+});
+online.on('forfeit', ({ name, reason }) => {
+  if (statusToast) {
+    statusToast.textContent = `${name} ${reason === 'left' ? 'LEFT' : 'DISCONNECTED'}`;
+    statusToast.style.background = 'rgba(220, 38, 38, 0.92)';
+    statusToast.classList.remove('hidden');
+  }
+});
+online.on('room', ({ room, left, reconnected }) => {
+  clearOnlineErrors();
+  if (left || !room) {
+    returnToOnlineLobby();
+    return;
+  }
+  if ((room.status === 'countdown' || room.status === 'playing') && (reconnected || !isOnlineMatch)) {
+    enterOnlineMatch(room);
+  } else if (room.status === 'lobby') {
+    if (isOnlineMatch) returnToOnlineLobby();
+    else renderOnlineLobby();
+  }
+});
+online.on('countdown', (val) => {
+  if (!isOnlineMatch) return;
+  if (val > 0) {
+    screenState = 'countdown';
+    countdownHud?.classList.remove('hidden');
+    if (countdownNum) countdownNum.textContent = String(val);
+    const litCount = 4 - val;
+    startLights.forEach((l, idx) => l.classList.toggle('red', idx < litCount));
+    audio.playCue('uiTick');
+  } else {
+    screenState = 'playing';
+    startLights.forEach((l) => { l.classList.remove('red'); l.classList.add('green'); });
+    if (countdownNum) countdownNum.textContent = 'GO!';
+    audio.playStart();
+    openingTipTimer = 3.5;
+    setTimeout(() => countdownHud?.classList.add('hidden'), 650);
+  }
+  syncTouchClasses();
+});
+online.on('finished', ({ results }) => {
+  if (!isOnlineMatch) return;
+  showOnlineFinish(results);
+});
+online.on('rematch', (room) => {
+  returnToOnlineLobby();
+  renderOnlineLobby();
+  if (room) topScopePill.textContent = `ROOM #${room.code}`;
+});
+
+// Wire Online DOM Buttons
+scopeSoloBtn?.addEventListener('click', () => {
+  audio.unlock();
+  resetPauseCopyForSolo();
+  setPlayScope('solo');
+});
+scopeOnlineBtn?.addEventListener('click', () => {
+  audio.unlock();
+  setPlayScope('online');
+});
+btnOnlineRetry?.addEventListener('click', () => {
+  clearOnlineErrors();
+  online.wakeAndConnect();
+});
+btnOnlineBackSolo?.addEventListener('click', () => {
+  resetPauseCopyForSolo();
+  setPlayScope('solo');
+});
+btnCreateRoom?.addEventListener('click', async () => {
+  clearOnlineErrors();
+  audio.unlock();
+  const name = (onlineNameInput?.value || '').trim().slice(0, 16) || 'Rider';
+  try { localStorage.setItem(DISPLAY_NAME_KEY, name); } catch {}
+  if (!online.isConnected()) {
+    const ok = await online.wakeAndConnect();
+    if (!ok) { showOnlineError('Online server is unreachable right now. You can keep playing Solo.'); return; }
+  }
+  online.createRoom({ name, riderId: selectedRiderId, mode: selectedMode, trackId: selectedTrackId, arenaId: selectedArenaId });
+});
+btnJoinRoom?.addEventListener('click', async () => {
+  clearOnlineErrors();
+  audio.unlock();
+  const code = (onlineCodeInput?.value || '').trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,6}$/.test(code)) {
+    showOnlineError('Enter a valid 5-character room code.');
+    onlineCodeInput?.focus();
+    return;
+  }
+  const name = (onlineNameInput?.value || '').trim().slice(0, 16) || 'Rider';
+  try { localStorage.setItem(DISPLAY_NAME_KEY, name); } catch {}
+  if (!online.isConnected()) {
+    const ok = await online.wakeAndConnect();
+    if (!ok) { showOnlineError('Online server is unreachable right now. You can keep playing Solo.'); return; }
+  }
+  online.joinRoom({ code, name, riderId: selectedRiderId });
+});
+onlineCodeInput?.addEventListener('input', () => {
+  onlineCodeInput.value = onlineCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+});
+btnCopyCode?.addEventListener('click', async () => {
+  const code = online.room?.code || '';
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    btnCopyCode.textContent = 'COPIED!';
+    setTimeout(() => { btnCopyCode.textContent = 'COPY CODE'; }, 1400);
+  } catch {
+    if (copyFallbackWrap && copyFallbackInput) {
+      copyFallbackInput.value = code;
+      copyFallbackWrap.classList.remove('hidden');
+      copyFallbackInput.select();
+    }
+  }
+});
+btnCopyLink?.addEventListener('click', async () => {
+  const code = online.room?.code || '';
+  if (!code) return;
+  const inviteUrl = `${location.origin}${location.pathname}?room=${code}`;
+  try {
+    await navigator.clipboard.writeText(inviteUrl);
+    btnCopyLink.textContent = 'COPIED!';
+    setTimeout(() => { btnCopyLink.textContent = 'COPY INVITE'; }, 1400);
+  } catch {
+    if (copyFallbackWrap && copyFallbackInput) {
+      copyFallbackInput.value = inviteUrl;
+      copyFallbackWrap.classList.remove('hidden');
+      copyFallbackInput.select();
+    }
+  }
+});
+roomTabSprint?.addEventListener('click', () => online.updateSettings({ mode: 'sprint' }));
+roomTabDeadline?.addEventListener('click', () => online.updateSettings({ mode: 'deadline' }));
+roomMapSelect?.addEventListener('change', () => {
+  const isDeadline = online.room?.mode === 'deadline';
+  online.updateSettings(isDeadline ? { arenaId: roomMapSelect.value } : { trackId: roomMapSelect.value });
+});
+btnRoomReady?.addEventListener('click', () => {
+  const me = online.room?.players?.find((p) => p.playerId === online.playerId);
+  online.setReady(!me?.ready);
+});
+btnRoomStart?.addEventListener('click', () => online.startMatch());
+btnRoomLeave?.addEventListener('click', () => {
+  online.leaveRoom();
+  renderOnlineLobby();
+});
 
 bootApp();
